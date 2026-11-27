@@ -9,7 +9,7 @@ revokes the grant it minted.
 Registration is open to anyone, as RFC 7591 defines it, so nothing a client
 says about itself is trusted. Its name is free text. The only fact that
 matters is the address that receives the code, so that address is checked at
-registration and again at authorize.
+registration and again at authorize, and the consent page shows its host.
 """
 
 import base64
@@ -31,6 +31,7 @@ from django.http import (
 from django.shortcuts import render
 from django.urls import reverse
 from django.utils import timezone
+from django.views.decorators.clickjacking import xframe_options_deny
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
@@ -209,6 +210,7 @@ def register(request: HttpRequest) -> JsonResponse:
     )
 
 
+@xframe_options_deny
 @require_http_methods(["GET", "POST"])
 def authorize(request: HttpRequest) -> HttpResponse:
     """The login-gated consent page.
@@ -216,6 +218,10 @@ def authorize(request: HttpRequest) -> HttpResponse:
     GET shows the consent form. POST (with CSRF protection) mints the code
     and redirects back to the client. Errors in client identity or redirect
     URI render locally and never redirect, per OAuth 2.1 security guidance.
+
+    The page must never show in a frame of another site, where a disguised
+    click could approve a client. The header is set here, so the protection
+    does not depend on the project's middleware.
     """
     denial = _staff_or_login(request)
     if denial is not None:
@@ -252,11 +258,17 @@ def authorize(request: HttpRequest) -> HttpResponse:
     resource = params.get("resource", "")
 
     if request.method == "GET":
+        redirect_parts = urlsplit(redirect_uri)
         return render(
             request,
             "django_admin_fastmcp/authorize.html",
             {
                 "client": client,
+                # Host and port. The check above refused user information.
+                "redirect_host": redirect_parts.netloc.lower(),
+                "redirect_uri": redirect_uri,
+                "redirect_is_loopback": redirect_parts.hostname in LOOPBACK_HOSTS,
+                "redirect_is_listed": redirect_parts.hostname in conf.allowed_redirect_hosts(),
                 "params": {
                     "response_type": "code",
                     "client_id": client.client_id,

@@ -8,6 +8,31 @@
   <strong>{{ client.name }}</strong> asks to act in the admin as
   <strong>{{ request.user.get_username }}</strong>.
 </p>
+<p>
+  The client chose this name itself, so the name proves nothing. Look at the
+  address that receives your approval:
+</p>
+<h2>{{ redirect_host }}</h2>
+<p>
+  {% if redirect_is_loopback %}This address is a program on your own computer.{% endif %}
+  If you approve, your browser sends the access code to this address. Whoever
+  controls it can then act in the admin as you.
+</p>
+<ul>
+  <li>Full address: <code>{{ redirect_uri }}</code></li>
+  <li>Client registered: {{ client.created_at }} ({{ client.created_at|timesince }} ago)</li>
+</ul>
+{% if not redirect_is_loopback and not redirect_is_listed %}
+<p class="errornote">
+  Warning: <strong>{{ redirect_host }}</strong> is not on a list of trusted
+  hosts of this server. Approve only if you know this host.
+</p>
+{% endif %}
+<p>
+  Approve only if you started this connection yourself, in your own tool, a
+  moment ago. Do not approve from a link that someone sent you.
+</p>
+<p>What approval means:</p>
 <ul>
   <li>It can read what you can read in the admin.</li>
   <li>It can create, change, delete, and run actions only where you can,
