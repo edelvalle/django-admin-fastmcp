@@ -5,6 +5,7 @@ auth.Group exposed and writable is a warning (SPEC.md section 7), because it
 is dangerous rather than broken.
 """
 
+import re
 from urllib.parse import urlsplit
 
 from django.apps import apps
@@ -15,6 +16,7 @@ from django.utils.module_loading import import_string
 from django_admin_fastmcp import conf
 
 PERMISSION_MODELS = ("auth.permission", "auth.group")
+HOST_NAME = re.compile(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?", re.IGNORECASE)
 
 
 def _resolves(label: str) -> bool:
@@ -125,6 +127,23 @@ def check_settings(app_configs, **kwargs):
                 "ADMIN_FASTMCP['CODEMODE_ENABLED'] is on, but pydantic-monty is not installed",
                 hint='install the extra: "django-admin-fastmcp[codemode]"',
                 id="django_admin_fastmcp.E008",
+            )
+        )
+
+    # A host only: the name is compared with the host of each redirect URI, so
+    # a scheme, a port, a path or a wildcard would never match. A bare string
+    # is refused too, because the author most likely forgot the tuple.
+    redirect_hosts = conf.get("ALLOWED_REDIRECT_HOSTS")
+    if not isinstance(redirect_hosts, list | tuple | set | frozenset) or not all(
+        isinstance(host, str) and HOST_NAME.fullmatch(host) for host in redirect_hosts
+    ):
+        errors.append(
+            Error(
+                "ADMIN_FASTMCP['ALLOWED_REDIRECT_HOSTS'] must be a list or tuple of host "
+                f"names, got {redirect_hosts!r}",
+                hint='host names only, for example ("claude.ai", "www.cursor.com"): '
+                "no scheme, port, path or wildcard",
+                id="django_admin_fastmcp.E009",
             )
         )
 

@@ -39,6 +39,11 @@ DEFAULTS: dict[str, Any] = {
     # the endpoint is served on. The admin owns "/admin/mcp", next to the
     # OAuth endpoints at "/admin/mcp/authorize" and friends.
     "MCP_URL": "http://127.0.0.1:8765/admin/mcp",
+    # Hosts that may receive an authorization code, for example ("claude.ai",).
+    # Registration is open to anyone (RFC 7591), so without this list a client
+    # can name any https host as its redirect address. Empty means any https
+    # host. Loopback addresses are always allowed, for CLI clients.
+    "ALLOWED_REDIRECT_HOSTS": (),
     # Code mode (CODEMODE.md): the admin_run_code tool, with the `codemode` extra.  Off by
     # default.  Each call running at the same time holds a database connection, so the
     # default parallelism suits a small connection pool.
@@ -56,6 +61,19 @@ def get(key: str) -> Any:
         raise KeyError(f"unknown ADMIN_FASTMCP key: {key}")
     configured = getattr(settings, "ADMIN_FASTMCP", {})
     return configured.get(key, DEFAULTS[key])
+
+
+def allowed_redirect_hosts() -> frozenset[str]:
+    """ALLOWED_REDIRECT_HOSTS in lower case. Empty means no restriction.
+
+    A bare string counts as one host. Without that, a membership test against
+    the string would be a substring match, and "ai" would pass for "claude.ai".
+    `checks.py` reports the bare string at startup.
+    """
+    hosts = get("ALLOWED_REDIRECT_HOSTS")
+    if isinstance(hosts, str):
+        hosts = (hosts,)
+    return frozenset(str(host).lower() for host in hosts)
 
 
 def mcp_origin() -> str:

@@ -5,11 +5,17 @@ session cookie in the browser. Enforced, not optional: PKCE with S256 only,
 exact `redirect_uri` match with loopback addresses allowed for CLI clients,
 codes that expire in 60 seconds and burn on first use, and a reused code
 revokes the grant it minted.
+
+Registration is open to anyone, as RFC 7591 defines it, so nothing a client
+says about itself is trusted. Its name is free text. The only fact that
+matters is the address that receives the code, so that address is checked at
+registration and again at authorize.
 """
 
 import base64
 import hashlib
 import json
+import re
 from urllib.parse import urlencode, urlsplit
 
 from django.contrib.auth.views import redirect_to_login
@@ -27,6 +33,7 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
+from django_admin_fastmcp import conf
 from django_admin_fastmcp.models import (
     SCOPE_ADMIN,
     McpAuthorizationCode,
@@ -40,17 +47,49 @@ from django_admin_fastmcp.models import (
 ALL_SCOPES = (SCOPE_ADMIN,)
 LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "[::1]", "::1")
 
+# The size of the column McpAuthorizationCode.redirect_uri.
+MAX_REDIRECT_URI_LENGTH = 500
+
+_HOST_NAME = re.compile(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?")
+_HOST_IPV6 = re.compile(r"[0-9a-f:.]+")
+
 
 # -- helpers ---------------------------------------------------------------
 
 
-def _valid_redirect_uri(uri: str) -> bool:
-    parts = urlsplit(uri)
-    if parts.scheme == "https":
-        return bool(parts.netloc)
-    if parts.scheme == "http":
-        return parts.hostname in LOOPBACK_HOSTS
-    return False
+def _redirect_uri_problem(uri: str) -> str | None:
+    """Why this redirect URI is refused, or None when it is accepted.
+
+    `register` and `authorize` both ask. The second check matters: a client
+    registered under older rules, or before ALLOWED_REDIRECT_HOSTS was set,
+    must not get a code either.
+    """
+    if len(uri) > MAX_REDIRECT_URI_LENGTH:
+        return f"is longer than {MAX_REDIRECT_URI_LENGTH} characters"
+    # Non-ASCII is refused because a host with look-alike letters would show
+    # on the consent page as a host the user trusts. urlsplit drops tabs and
+    # newlines without a word, so the parsed host could differ from the stored one.
+    if not uri.isascii() or any(char <= " " or char in "\\\x7f" for char in uri):
+        return "has a space, a control character, a backslash or a non-ASCII character"
+    try:
+        parts = urlsplit(uri)
+        host = parts.hostname or ""
+        _ = parts.port  # raises on a port that is not a number
+    except ValueError:
+        return "is not a valid URI"
+    if "#" in uri:
+        return "has a fragment"
+    if "@" in parts.netloc:
+        return "has user information"
+    if not (_HOST_NAME.fullmatch(host) or (":" in host and _HOST_IPV6.fullmatch(host))):
+        return "has no host, or a host with a wildcard or another character that is not allowed"
+    loopback = host in LOOPBACK_HOSTS
+    if parts.scheme != "https" and not (parts.scheme == "http" and loopback):
+        return "is not https and not a loopback http URI"
+    allowed = conf.allowed_redirect_hosts()
+    if allowed and not loopback and host not in allowed:
+        return "has a host that this server does not allow"
+    return None
 
 
 def _pkce_matches(challenge: str, verifier: str) -> bool:
@@ -112,11 +151,11 @@ def register(request: HttpRequest) -> JsonResponse:
     if not isinstance(redirect_uris, list) or not redirect_uris:
         return _token_error("invalid_redirect_uri", "redirect_uris is required")
     for uri in redirect_uris:
-        if not isinstance(uri, str) or not _valid_redirect_uri(uri):
-            return _token_error(
-                "invalid_redirect_uri",
-                f"{uri!r} is not https and not a loopback http URI",
-            )
+        if not isinstance(uri, str):
+            return _token_error("invalid_redirect_uri", "each redirect URI must be a string")
+        problem = _redirect_uri_problem(uri)
+        if problem is not None:
+            return _token_error("invalid_redirect_uri", f"{uri[:100]!r} {problem}")
 
     client = McpClient.objects.create(
         name=str(payload.get("client_name") or "MCP client")[:200],
@@ -155,6 +194,10 @@ def authorize(request: HttpRequest) -> HttpResponse:
     redirect_uri = params.get("redirect_uri", "")
     if redirect_uri not in client.redirect_uris:
         return HttpResponseBadRequest("redirect_uri is not registered for this client")
+    problem = _redirect_uri_problem(redirect_uri)
+    if problem is not None:
+        # The reason only. The URI is the caller's text and is not echoed.
+        return HttpResponseBadRequest(f"redirect_uri {problem}")
 
     state = params.get("state", "")
 
