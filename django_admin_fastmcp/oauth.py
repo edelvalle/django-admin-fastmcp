@@ -16,6 +16,7 @@ import base64
 import hashlib
 import json
 import re
+import unicodedata
 from urllib.parse import urlencode, urlsplit
 
 from django.contrib.auth.views import redirect_to_login
@@ -47,8 +48,13 @@ from django_admin_fastmcp.models import (
 ALL_SCOPES = (SCOPE_ADMIN,)
 LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "[::1]", "::1")
 
-# The size of the column McpAuthorizationCode.redirect_uri.
+# Limits on what an anonymous caller can store through `register`.
+MAX_REGISTRATION_BYTES = 16 * 1024
+MAX_REDIRECT_URIS = 10
+# The sizes of the columns McpAuthorizationCode.redirect_uri and McpClient.name.
 MAX_REDIRECT_URI_LENGTH = 500
+MAX_CLIENT_NAME_LENGTH = 200
+DEFAULT_CLIENT_NAME = "MCP client"
 
 _HOST_NAME = re.compile(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?")
 _HOST_IPV6 = re.compile(r"[0-9a-f:.]+")
@@ -90,6 +96,18 @@ def _redirect_uri_problem(uri: str) -> str | None:
     if allowed and not loopback and host not in allowed:
         return "has a host that this server does not allow"
     return None
+
+
+def _clean_client_name(raw: object) -> str:
+    """The client's name for itself, made safe to show and to store.
+
+    Control and format characters go: a right-to-left override or a
+    zero-width character can make one name look like another.
+    """
+    text = "".join(
+        char for char in str(raw or "") if not unicodedata.category(char).startswith("C")
+    )
+    return " ".join(text.split())[:MAX_CLIENT_NAME_LENGTH] or DEFAULT_CLIENT_NAME
 
 
 def _pkce_matches(challenge: str, verifier: str) -> bool:
@@ -142,14 +160,30 @@ def metadata(request: HttpRequest) -> JsonResponse:
 @require_http_methods(["POST"])
 def register(request: HttpRequest) -> JsonResponse:
     """Dynamic client registration (RFC 7591). Public clients only, PKCE."""
+    too_large = _token_error(
+        "invalid_client_metadata",
+        f"request body over {MAX_REGISTRATION_BYTES // 1024} KiB",
+        status=413,
+    )
+    # The header first, so a large body is refused before it is read.
+    declared_length = request.META.get("CONTENT_LENGTH") or "0"
+    if not declared_length.isdigit() or int(declared_length) > MAX_REGISTRATION_BYTES:
+        return too_large
+    body = request.body
+    if len(body) > MAX_REGISTRATION_BYTES:
+        return too_large
     try:
-        payload = json.loads(request.body or b"{}")
-    except json.JSONDecodeError:
+        payload = json.loads(body or b"{}")
+    except (ValueError, RecursionError):
         return _token_error("invalid_client_metadata", "request body is not JSON")
+    if not isinstance(payload, dict):
+        return _token_error("invalid_client_metadata", "request body is not a JSON object")
 
     redirect_uris = payload.get("redirect_uris") or []
     if not isinstance(redirect_uris, list) or not redirect_uris:
         return _token_error("invalid_redirect_uri", "redirect_uris is required")
+    if len(redirect_uris) > MAX_REDIRECT_URIS:
+        return _token_error("invalid_redirect_uri", f"more than {MAX_REDIRECT_URIS} redirect_uris")
     for uri in redirect_uris:
         if not isinstance(uri, str):
             return _token_error("invalid_redirect_uri", "each redirect URI must be a string")
@@ -158,7 +192,7 @@ def register(request: HttpRequest) -> JsonResponse:
             return _token_error("invalid_redirect_uri", f"{uri[:100]!r} {problem}")
 
     client = McpClient.objects.create(
-        name=str(payload.get("client_name") or "MCP client")[:200],
+        name=_clean_client_name(payload.get("client_name")),
         redirect_uris=redirect_uris,
     )
     return JsonResponse(
