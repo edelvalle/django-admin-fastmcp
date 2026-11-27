@@ -239,6 +239,7 @@ startup rather than silently returning `None`.
 | `LAST_USED_THROTTLE_MINUTES` | `1` | Minimum gap between `last_used_at` writes on token verification. `0` or negative turns them off, so the MCP server can run on a read-only replica. |
 | `SITE_URL` | `"http://127.0.0.1:8000"` | Public URL of the Django site, the OAuth issuer. |
 | `MCP_URL` | `"http://127.0.0.1:8765/admin/mcp"` | Public URL of the MCP endpoint. |
+| `ALLOWED_REDIRECT_HOSTS` | `()` | Hosts that may receive an authorization code, for example `("claude.ai", "www.cursor.com")`. Empty means any https host. Loopback addresses are always allowed. See section 8, "Client registration". |
 | `CODEMODE_ENABLED` | `False` | Registers `admin_run_code` (section 4, "Code mode"), when the `codemode` extra is installed. |
 | `CODEMODE_TIMEOUT` | `30` | Seconds a code mode run may take, tool calls included. |
 | `CODEMODE_MAX_CALLS` | `100` | Tool calls a code mode run may make. |
@@ -265,7 +266,7 @@ POST.
 `checks.py` validates at startup: every name in `MODELS`, `EXCLUDE_MODELS`, and
 `WRITABLE_MODELS` resolves to a real model, every name in `DISABLED_TOOLS` is a real tool
 name, `ADMIN_SITE` imports, `MCP_URL` is an absolute http(s) URL with a path, and
-`SITE_URL` is an absolute http(s) URL, and `CODEMODE_ENABLED` is off unless the `codemode` extra is installed. A bad value is an error, not a warning.
+`SITE_URL` is an absolute http(s) URL, `CODEMODE_ENABLED` is off unless the `codemode` extra is installed, and `ALLOWED_REDIRECT_HOSTS` is a list of plain host names. A bad value is an error, not a warning.
 
 ---
 
@@ -506,16 +507,46 @@ them without user involvement.
 4. The client opens the browser at the authorize endpoint. An anonymous user goes through
    the normal admin login first. A logged-in staff user lands directly on the consent
    page.
-5. The consent page shows the client name and states what approval means: the client
-   acts with the user's own admin permissions, writes only where the server allows them,
-   and every change is logged. Approval is a POST with CSRF protection. It redirects back
-   to the client with a single-use authorization code bound to the PKCE challenge.
+5. The consent page shows the client name, the host that receives the code, and the
+   date of the registration, and states what approval means: the client acts with the
+   user's own admin permissions, writes only where the server allows them, and every
+   change is logged. Approval is a POST with CSRF protection. It redirects back to the
+   client with a single-use authorization code bound to the PKCE challenge.
 6. The client exchanges the code and verifier at the token endpoint for an access token
    and a rotating refresh token.
 
 Enforced, not optional: PKCE with S256 only, exact `redirect_uri` match with loopback
 addresses allowed for CLI clients, codes that expire in 60 seconds and burn on first use,
 and tokens audience-bound to the MCP resource URL (RFC 8707).
+
+### Client registration
+
+Registration takes no login, because a client registers before its user signs in. Every
+field of a registration is thus a stranger's text, and the design trusts none of it:
+
+- **The name is not an identity.** A client picks its own name, so a stranger can
+  register a client with the name of a well-known tool and send a staff member the link
+  to the consent page. The consent page therefore shows the host of the `redirect_uri`
+  in large text, says that the code goes to this host, and shows when the client
+  registered. It warns when the host is not a loopback address and not in
+  `ALLOWED_REDIRECT_HOSTS`. The name loses its control and format characters at
+  registration, so a right-to-left override cannot disguise it.
+- **`ALLOWED_REDIRECT_HOSTS`** names the hosts that may receive a code. When it is set,
+  `register` refuses a client with another host. `authorize` runs the same check, so a
+  client that registered before the list was set gets no code either. Loopback addresses
+  are always allowed, for CLI clients.
+- **The address check.** A redirect URI is https, or http on a loopback address. A
+  wildcard host, a fragment, user information, a space, a control character, a backslash
+  and a non-ASCII character are refused. Non-ASCII is refused because a host with
+  look-alike letters would read on the consent page as a host the user trusts.
+- **Limits.** A registration body of at most 16 KiB, at most 10 redirect URIs, and at
+  most 500 characters for each. There is no rate limit: that belongs to the proxy.
+- **No frames.** The authorize view sets `X-Frame-Options: DENY` itself, so another site
+  cannot show the consent page in a frame and disguise the click, whatever middleware
+  the project runs.
+- **Cleanup.** `admin_mcp_prune_clients --days N` deletes the clients with no grant that
+  registered more than N days ago. A client with a grant stays, also when the grant is
+  revoked or expired, because the grant is the audit record.
 
 ### Endpoints
 

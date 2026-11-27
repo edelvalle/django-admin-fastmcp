@@ -91,7 +91,8 @@ No token, no header. The first call starts the standard MCP OAuth flow:
 1. The client opens your browser at the authorize page on the Django site.
 2. Your admin session cookie identifies you. If you are logged out, the normal admin
    login appears first.
-3. A consent page shows the client name and what approval means. You approve.
+3. A consent page shows the client name, the host that receives the authorization
+   code, and what approval means. You approve.
 4. The client receives its tokens and connects. It refreshes them by itself.
 
 Any MCP client that speaks streamable HTTP with OAuth works the same way, for example
@@ -105,6 +106,58 @@ Rules around access:
   when the server lists that model in `WRITABLE_MODELS`.
 - Refresh tokens expire after `REFRESH_TOKEN_TTL_DAYS` (default 90), so re-consent
   happens that often. Revocation is an admin action on the grant changelist.
+
+### Which clients can register
+
+Registration is open to anyone, with no login. The MCP standard needs this: a client
+registers itself before its user signs in (RFC 7591). So the server trusts nothing that
+a client says about itself. A client picks its own name, and a stranger can register a
+client with the name of a tool that your staff uses each day, then send a staff member a
+link to the consent page.
+
+What protects you is the address that receives the authorization code:
+
+- **Set `ALLOWED_REDIRECT_HOSTS` in production.** List the hosts of the clients that
+  your staff uses, for example `("claude.ai", "www.cursor.com")`. Registration then
+  refuses every other host, and the authorize endpoint refuses a client that registered
+  with another host before you set the list. Loopback addresses stay allowed, because
+  CLI clients such as Claude Code receive the code on `127.0.0.1`.
+  - The match is on the exact host. `claude.ai` does not cover `www.claude.ai`, and a
+    wildcard is an error at startup. Before you set the list, look at the redirect
+    addresses of the clients that your staff already uses, in the client changelist of
+    the admin. A client with a host that is not on the list must register again with a
+    host that is.
+  - The list does not change the grants that exist. A client with a host that is not on
+    the list keeps its tokens and can renew them. Revoke those grants on the grant
+    changelist.
+- The consent page shows the host in large text, and the date of the registration. With
+  no list, it warns for each host that is not a loopback address.
+- Tell your staff: approve a client only when you started the connection yourself, in
+  your own tool. Do not approve from a link that someone sent.
+
+A redirect address must be https, or http on a loopback address. An address with a
+wildcard host, a fragment, user information (`user@host`), or a character outside
+printable ASCII is refused. A registration holds at most 10 addresses in a body of at
+most 16 KiB. The package has no rate limit, so put one on `<prefix>/register` at your
+proxy.
+
+Clients that nobody approved stay in the database. Delete them from time to time:
+
+```bash
+python manage.py admin_mcp_prune_clients --days 30 --dry-run   # list them
+python manage.py admin_mcp_prune_clients --days 30             # delete them
+```
+
+The command deletes only clients with no grant. A client that has a grant stays, also
+when the grant is revoked or expired, because the grant is the audit record.
+
+The command does not look at who registered a client. It deletes each client with no
+grant that is older than `--days`, also a real one whose user did not approve yet. That
+client must then register again, so run with `--dry-run` first and keep a margin of some
+days.
+
+To delete one client, a superuser can also use the client changelist of the admin. This
+deletes the grants of that client too, and their audit record with them.
 
 ## Tools
 
@@ -163,6 +216,7 @@ All keys live in the `ADMIN_FASTMCP` dict. An unknown key is an error at startup
 | `ENABLE_LOGFIRE_TRACING` | `True` | Logfire spans and metrics, when `logfire` is installed and configured. |
 | `SITE_URL` | `"http://127.0.0.1:8000"` | Public URL of the Django site. It is the OAuth issuer, and the MCP server names it as its authorization server. |
 | `MCP_URL` | `"http://127.0.0.1:8765/admin/mcp"` | Public URL of the MCP endpoint. |
+| `ALLOWED_REDIRECT_HOSTS` | `()` | Hosts that may receive an authorization code, for example `("claude.ai", "www.cursor.com")`. Empty means any https host. Loopback addresses are always allowed. See [Which clients can register](#which-clients-can-register). |
 | `CODEMODE_ENABLED` | `False` | Registers `admin_run_code`, with the `codemode` extra. See [Code mode](#code-mode). |
 | `CODEMODE_TIMEOUT` | `30` | Seconds a code mode run may take, tool calls included. |
 | `CODEMODE_MAX_CALLS` | `100` | Tool calls a code mode run may make. |

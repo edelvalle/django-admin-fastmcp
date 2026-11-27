@@ -5,6 +5,20 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- The consent page shows the host that receives the authorization code, in large text, with the full redirect address and the date of the client's registration.  Before, it showed only the name that the client chose for itself, so a client with the name of a trusted tool and its own redirect address looked the same as the real tool.  The page warns when the host is not a loopback address and not in `ALLOWED_REDIRECT_HOSTS`, and tells the user to approve only a connection that they started themselves.
+- New setting `ALLOWED_REDIRECT_HOSTS`: the hosts that may receive an authorization code.  When it is set, registration refuses a client with another host, and the authorize endpoint refuses a client that registered with another host before.  Loopback addresses stay allowed.  The default is empty, which allows any https host as before.  Set it in production.  The match is on the exact host, so `claude.ai` does not cover `www.claude.ai`.  The list does not change the grants that exist: a client with a host that is not on the list keeps its tokens until you revoke them in the admin.  Until the list is set, the consent page warns for each host that is not a loopback address.  System check `E009` reports a value that is not a list of plain host names.
+- Registration refuses a redirect address with a wildcard host, a fragment, user information, a space, a control character, a backslash, or a non-ASCII character, and one longer than 500 characters.  The authorize endpoint applies the same check, so a client that registered such an address before gets no code.
+- Registration refuses a body over 16 KiB and more than 10 redirect addresses, and removes control and format characters from the client name.  A body that is JSON but not an object gets a `400`, not a server error.
+- The authorize endpoint sets `X-Frame-Options: DENY` itself, so the consent page cannot show in a frame of another site, whatever middleware the project runs.
+
+### Added
+
+- Management command `admin_mcp_prune_clients`: deletes the OAuth clients that have no grant and registered more than `--days` days ago (default 30).  `--dry-run` lists them and deletes nothing.  It deletes each client with no grant, also a real one whose user did not approve yet; that client must register again.
+
 ## [0.4.0] - 2026-11-18
 
 ### Changed
