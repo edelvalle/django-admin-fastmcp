@@ -13,7 +13,7 @@ from django.utils import timezone
 
 from django_admin_fastmcp.auth import DjangoAdminTokenVerifier, impersonate
 from django_admin_fastmcp.errors import ToolError
-from django_admin_fastmcp.models import McpClient, McpToken
+from django_admin_fastmcp.models import McpAuthorizationCode, McpClient, McpToken
 
 REDIRECT_URI = "http://127.0.0.1:33321/callback"
 verifier = DjangoAdminTokenVerifier()
@@ -115,6 +115,30 @@ def test_registration_refuses_non_loopback_http(client, db):
     assert response.status_code == 400
 
 
+def test_registration_refuses_a_host_that_is_not_allowed(client, db, settings):
+    """With ALLOWED_REDIRECT_HOSTS set, no client can register to send codes elsewhere.
+
+    A listed host and a loopback address still register, so the list does not
+    lock out the clients that it names, nor local tools.
+    """
+    settings.ADMIN_FASTMCP = {**settings.ADMIN_FASTMCP, "ALLOWED_REDIRECT_HOSTS": ("claude.ai",)}
+
+    def register(uri):
+        return client.post(
+            reverse("django_admin_fastmcp:register"),
+            data=json.dumps({"client_name": "Claude", "redirect_uris": [uri]}),
+            content_type="application/json",
+        )
+
+    refused = register("https://attacker.example/cb")
+    assert refused.status_code == 400
+    assert refused.json()["error"] == "invalid_redirect_uri"
+    assert not McpClient.objects.exists()
+
+    assert register("https://claude.ai/api/mcp/auth_callback").status_code == 201
+    assert register(REDIRECT_URI).status_code == 201
+
+
 # -- the authorize endpoint ---------------------------------------------------
 
 
@@ -168,6 +192,38 @@ def test_unregistered_redirect_uri_never_redirects(client, superuser):
         },
     )
     assert response.status_code == 400
+
+
+def test_client_registered_before_the_host_list_gets_no_code(client, superuser, settings):
+    """A client stored before ALLOWED_REDIRECT_HOSTS was set cannot get a code.
+
+    Registration checks the list only for new clients, so the authorize
+    endpoint checks it again. Neither the consent page nor an approval may
+    send a code to the host, even when a staff user is signed in.
+    """
+    foreign_uri = "https://attacker.example/cb"
+    mcp_client = McpClient.objects.create(name="Claude", redirect_uris=[foreign_uri])
+    settings.ADMIN_FASTMCP = {**settings.ADMIN_FASTMCP, "ALLOWED_REDIRECT_HOSTS": ("claude.ai",)}
+    client.force_login(superuser)
+    _, challenge = make_pkce()
+    params = {
+        "response_type": "code",
+        "client_id": mcp_client.client_id,
+        "redirect_uri": foreign_uri,
+        "state": "st4te",
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+    }
+
+    page = client.get(reverse("django_admin_fastmcp:authorize"), params)
+    approval = client.post(
+        reverse("django_admin_fastmcp:authorize"), {**params, "decision": "approve"}
+    )
+
+    assert page.status_code == 400
+    assert approval.status_code == 400
+    assert "attacker.example" not in approval.get("Location", "")
+    assert not McpAuthorizationCode.objects.exists()
 
 
 # -- the token endpoint -------------------------------------------------------
