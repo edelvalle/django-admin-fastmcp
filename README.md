@@ -343,7 +343,7 @@ uv add "django-admin-fastmcp[sentry]"     # or [logfire], or both
 ### Setting up Sentry
 
 Initialize the SDK in `settings.py`, gated on the DSN, the same way a normal
-Django deployment does:
+Django deployment does.  The example is for sentry-sdk 2.x; sentry-sdk 3.x refuses `send_default_pii` and `enable_logs`, so drop both: it sends the user by default (its `data_collection` option turns that off), and `LoggingIntegration` alone sends the logs.
 
 ```python
 SENTRY_DSN = env.get("SENTRY_DSN")
@@ -372,9 +372,9 @@ ADMIN_FASTMCP = {
 That single init covers both processes. The web process reports the OAuth
 views through `DjangoIntegration` as usual. The `admin_mcp_serve` process
 loads the same settings, so the SDK is active there too; the package opens
-its own transaction per tool call, so tool traces appear without any ASGI
+its own transaction (a root span in sentry-sdk 3.x) per tool call, so tool traces appear without any ASGI
 integration. With `traces_sample_rate` above zero you get per-tool
-performance data; with `enable_logs` and the `LoggingIntegration`, the
+performance data; with `enable_logs` (not needed in sentry-sdk 3.x) and the `LoggingIntegration`, the
 per-call log records land in Sentry Logs.
 
 What to look at in Sentry:

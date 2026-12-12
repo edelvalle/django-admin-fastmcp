@@ -47,7 +47,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-sentry = ["sentry-sdk>=2.62"]
+sentry = ["sentry-sdk>=2.62,<4"]
 logfire = ["logfire>=3.8"]
 codemode = ["pydantic-monty>=1.6.0"]
 
@@ -76,7 +76,7 @@ devtools = [
 observability = [
     # The optional extras, installed in dev so tests exercise the real
     # sentry/logfire code paths (SDKs stay inactive without a DSN).
-    "sentry-sdk>=2.62",
+    "sentry-sdk>=2.62,<4",
     "logfire>=3.8",
 ]
 codemode = [

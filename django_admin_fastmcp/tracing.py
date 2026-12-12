@@ -9,8 +9,10 @@ tool, model, user, client, outcome, and duration. Denials log at WARNING.
 What reaches Sentry per tool call:
 
 - a transaction (or child span, when the ASGI integration already opened
-  one) named after the wire tool, op "mcp.tool",
-- tags: mcp.tool, mcp.model, mcp.outcome, mcp.client,
+  one) named after the wire tool, op "mcp.tool".  sentry-sdk 3.x has no
+  transactions: the span is a root span when no other is open,
+- tags: mcp.tool, mcp.model, mcp.outcome, mcp.client (span attributes in
+  sentry-sdk 3.x, which has no span tags),
 - the calling Django user as the Sentry user,
 - a counter per tool and outcome, and a duration distribution per tool,
 - the exception, for outcomes that are bugs rather than denials.  A global
@@ -61,22 +63,40 @@ def _logfire_on() -> bool:
 # -- spans -------------------------------------------------------------------
 
 
-@contextlib.contextmanager
-def _sentry_span(name: str, tags: dict[str, str]):
-    if not _sentry_on():
-        yield None
-        return
-    # Under an ASGI/Django integration a transaction is already open, so nest
-    # a span. Standalone (the admin_mcp_serve process without an integration)
-    # there is none, so open a transaction or the span records nothing.
-    if sentry_sdk.get_current_span() is not None:
-        context = sentry_sdk.start_span(op="mcp.tool", name=name)
+# `_sentry_span(name, tags)` opens the Sentry span of `name`, and yields the function that sets
+# one of its attributes, or None when Sentry is off.
+if _sentry_on():
+    # sentry-sdk 3 dropped `op`, `start_transaction` and the span's tags and data: the op and
+    # tags become span attributes, and `start_span` opens a root span when none is current.
+    if int(sentry_sdk.VERSION.split(".")[0]) >= 3:
+
+        @contextlib.contextmanager
+        def _sentry_span(name: str, tags: dict[str, str]):
+            attributes = {"sentry.op": "mcp.tool", **tags}
+            with sentry_sdk.start_span(name=name, attributes=attributes) as span:
+                yield span.set_attribute
+
     else:
-        context = sentry_sdk.start_transaction(op="mcp.tool", name=name)
-    with context as span:
-        for key, value in tags.items():
-            span.set_tag(key, value)
-        yield span
+
+        @contextlib.contextmanager
+        def _sentry_span(name: str, tags: dict[str, str]):
+            # Under an ASGI/Django integration a transaction is already open, so nest
+            # a span. Standalone (the admin_mcp_serve process without an integration)
+            # there is none, so open a transaction or the span records nothing.
+            if sentry_sdk.get_current_span() is not None:
+                context = sentry_sdk.start_span(op="mcp.tool", name=name)
+            else:
+                context = sentry_sdk.start_transaction(op="mcp.tool", name=name)
+            with context as span:
+                for key, value in tags.items():
+                    span.set_tag(key, value)
+                yield span.set_data
+
+else:
+
+    @contextlib.contextmanager
+    def _sentry_span(name: str, tags: dict[str, str]):
+        yield None
 
 
 @contextlib.contextmanager
@@ -107,11 +127,14 @@ def tracing_span(name: str, **tags: str):
     and does nothing when no backend is on.
 
     """
-    with _sentry_span(name, tags) as sentry_span, _logfire_span(name, tags) as logfire_span:
+    with (
+        _sentry_span(name, tags) as set_sentry_attribute,
+        _logfire_span(name, tags) as logfire_span,
+    ):
 
         def set_attribute(key: str, value: Any) -> None:
-            if sentry_span is not None:
-                sentry_span.set_data(key, value)
+            if set_sentry_attribute is not None:
+                set_sentry_attribute(key, value)
             if logfire_span is not None:
                 logfire_span.set_attribute(key, value)
 

@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- The `sentry` extra supports sentry-sdk 3.x, next to 2.x.  On 3.x, which has no transactions, the span of a tool call is a root span when no other span is open, and its tags and data become span attributes.
+
 ## [0.5.0] - 2026-11-27
 
 ### Security
